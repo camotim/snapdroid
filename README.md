@@ -1,4 +1,4 @@
-# android-book4edge
+# Snap Droid
 
 Scaffolding to boot the **Android 17 GSI** bare metal on a **Samsung Galaxy Book4 Edge**
 (Snapdragon X, Windows 11 ARM64), using the **Anatase** kernel, **rEFInd**, and `.img`
