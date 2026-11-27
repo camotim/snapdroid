@@ -1,0 +1,6 @@
+# Vendor init rc (loaded automatically from /vendor/etc/init).
+on early-init
+    write /dev/kmsg "book4edge: vendor init rc loaded"
+
+on post-fs-data
+    mkdir /data/vendor 0771 root system

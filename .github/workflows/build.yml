@@ -1,0 +1,140 @@
+name: build
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  kernel:
+    # Native arm64 runner: builds the Fedora-packaged Anatase kernel without cross-compiling.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          df -h /
+
+      - name: Load config
+        run: grep -Ev '^\s*(#|$)' config/build.env >> "$GITHUB_ENV"
+
+      - name: Build kernel in a Fedora container
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD:/repo" -v "$PWD/out:/out" \
+            -e REPO_DIR=/repo -e OUT=/out \
+            "fedora:${FEDORA_RELEASE}" bash /repo/scripts/build-kernel.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel
+          path: out/
+          retention-days: 7
+
+  package:
+    needs: kernel
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          df -h /
+
+      - name: Load config
+        run: grep -Ev '^\s*(#|$)' config/build.env >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel
+          path: kernel-out
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox-static e2fsprogs kmod cpio zstd xz-utils unzip zip curl file
+
+      - name: Download the Android 17 GSI
+        run: curl -L --fail --retry 3 -o gsi.zip "$GSI_URL"
+
+      - name: Build system / vendor / ramdisk images
+        run: |
+          mkdir -p dist/payload
+          sudo -E scripts/build-android.sh gsi.zip dist/payload
+          rm -f gsi.zip
+          df -h /
+
+      - name: Fetch firmware (optional, from a private URL)
+        env:
+          FIRMWARE_URL: ${{ secrets.FIRMWARE_URL }}
+        run: |
+          if [ -n "$FIRMWARE_URL" ]; then
+            mkdir -p firmware
+            curl -L --fail --retry 3 "$FIRMWARE_URL" | tar -C firmware -xzf -
+          else
+            echo "No FIRMWARE_URL secret set: building without extra firmware"
+          fi
+
+      - name: Build initrd
+        run: scripts/build-initrd.sh kernel-out dist/payload/initrd.img
+
+      - name: Stage kernel, DTB, rEFInd, cmdline
+        run: |
+          cp kernel-out/vmlinuz.efi kernel-out/book4edge.dtb dist/payload/
+          cp config/cmdline.txt dist/payload/cmdline.txt
+          curl -L --fail --retry 3 -o refind.zip \
+            "https://sourceforge.net/projects/refind/files/${REFIND_VERSION}/refind-bin-${REFIND_VERSION}.zip/download"
+          sha256sum refind.zip
+          unzip -q refind.zip -d refind-src
+          RD=$(dirname "$(find refind-src -name refind_aa64.efi | head -n1)")
+          mkdir -p dist/payload/refind
+          cp "$RD/refind_aa64.efi" dist/payload/refind/
+          cp -r "$RD/drivers_aa64" "$RD/icons" dist/payload/refind/
+          cp "$RD/refind.conf-sample" dist/payload/refind/refind.conf 2>/dev/null || cp "$RD/refind.conf" dist/payload/refind/refind.conf
+
+      - name: Make userdata.img
+        run: |
+          truncate -s "${USERDATA_GB}G" dist/payload/userdata.img
+          mke2fs -q -t ext4 -L userdata -F dist/payload/userdata.img
+
+      - name: Checksums
+        working-directory: dist/payload
+        run: |
+          sha256sum vmlinuz.efi book4edge.dtb initrd.img cmdline.txt vendor.img ramdisk.img system.img userdata.img > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Zip (system + userdata split below GitHub's 2 GB asset limit)
+        run: |
+          mkdir -p dist/release
+          cd dist/payload
+          zip -1 ../system-full.zip system.img userdata.img
+          rm system.img userdata.img
+          cd ..
+          split -b 1900M -d -a 3 --numeric-suffixes=1 system-full.zip release/android-book4edge-system.zip.
+          rm system-full.zip
+          cp ../install.ps1 .
+          zip -r -9 release/android-book4edge-payload.zip install.ps1 payload
+          cp ../install.ps1 release/install.ps1
+          cp ../kernel-out/android-config-report.txt release/ || true
+          ls -lh release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: dist/release/
+          retention-days: 7
+          compression-level: 0
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/release/* --generate-notes --title "$GITHUB_REF_NAME"

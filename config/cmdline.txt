@@ -1,0 +1,1 @@
+clk_ignore_unused pd_ignore_unused arm64.nopauth

@@ -1,0 +1,25 @@
+# /vendor/build.prop -- identifies the vendor partition and sets hardware-level props.
+ro.vendor.build.date.utc=@BUILD_DATE@
+ro.vendor.build.version.sdk=37
+ro.product.vendor.brand=samsung
+ro.product.vendor.device=@HARDWARE@
+ro.product.vendor.manufacturer=samsung
+ro.product.vendor.model=Galaxy Book4 Edge
+ro.product.vendor.name=@HARDWARE@
+ro.hardware=@HARDWARE@
+
+# Snapdragon X "Oryon" cores are AArch64-only: no 32-bit userspace, no zygote32.
+ro.zygote=zygote64
+ro.vendor.product.cpu.abilist=arm64-v8a
+ro.vendor.product.cpu.abilist32=
+ro.vendor.product.cpu.abilist64=arm64-v8a
+
+# 15.6" 1080p panel is ~141 ppi
+ro.sf.lcd_density=160
+
+# TODO graphics (Mesa freedreno/turnip + minigbm + drm_hwcomposer must be built from
+# AOSP and added to this image first):
+#   ro.hardware.egl=mesa
+#   ro.hardware.vulkan=freedreno
+#   ro.hardware.gralloc=minigbm
+#   ro.hardware.hwcomposer=drm

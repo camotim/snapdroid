@@ -1,0 +1,3 @@
+# Imported by init.rc as /init.${ro.hardware}.rc (ro.hardware comes from androidboot.hardware).
+on early-init
+    write /dev/kmsg "book4edge: ramdisk init rc loaded"

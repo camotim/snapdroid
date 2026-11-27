@@ -1,0 +1,87 @@
+#!/bin/busybox sh
+# Android-x86 style initrd for Snapdragon X (Galaxy Book4 Edge).
+#
+#   exFAT partition: <DIR>/system.img vendor.img ramdisk.img userdata.img
+#   -> loop0 = system (ro), loop1 = vendor (ro), loop2 = userdata (rw)
+#   -> / = overlay(lower = system.img, upper = tmpfs filled from ramdisk.img)
+#   -> switch_root into it and let Android's init take over
+#
+# Kernel cmdline knobs:
+#   androidimg.dir=android   directory holding the images on the exFAT volume
+#   androidimg.shell=1       drop to a shell instead of booting Android
+/bin/busybox --install -s /bin
+export PATH=/bin:/sbin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts
+[ -c /dev/console ] && exec 0</dev/console 1>/dev/console 2>&1
+
+log() { echo "[android-initrd] $*"; echo "[android-initrd] $*" >/dev/kmsg 2>/dev/null; }
+die() {
+    log "FATAL: $*"
+    log "dropping to a shell; type 'exit' to retry nothing, reboot with 'reboot -f'"
+    exec setsid cttyhack sh
+}
+cmd() {
+    for w in $(cat /proc/cmdline); do
+        case $w in "$1"=*) echo "${w#*=}" ;; esac
+    done
+}
+
+DIR=$(cmd androidimg.dir)
+[ -n "$DIR" ] || DIR=android
+
+log "loading modules"
+if [ -f /etc/modules.list ]; then
+    while read -r m; do
+        [ -n "$m" ] || continue
+        modprobe "$m" 2>/dev/null || log "module not loaded: $m"
+    done < /etc/modules.list
+fi
+
+[ "$(cmd androidimg.shell)" = 1 ] && die "androidimg.shell=1 requested"
+
+find_images() {
+    for dev in /dev/nvme*n*p* /dev/sd?[0-9]* /dev/mmcblk*p*; do
+        [ -b "$dev" ] || continue
+        mount -t exfat -o rw,noatime "$dev" /mnt 2>/dev/null || continue
+        if [ -f "/mnt/$DIR/system.img" ]; then
+            log "images found on $dev"
+            return 0
+        fi
+        umount /mnt
+    done
+    return 1
+}
+
+n=0
+until find_images; do
+    n=$((n + 1))
+    [ "$n" -gt 40 ] && die "no exFAT partition with $DIR/system.img (is nvme/pcie loaded?)"
+    sleep 1
+done
+
+IMG=/mnt/$DIR
+for f in system vendor ramdisk userdata; do
+    [ -f "$IMG/$f.img" ] || die "missing $IMG/$f.img"
+done
+
+log "setting up loop devices"
+losetup /dev/loop0 "$IMG/system.img"   || die "losetup system"
+losetup /dev/loop1 "$IMG/vendor.img"   || die "losetup vendor"
+losetup /dev/loop2 "$IMG/userdata.img" || die "losetup userdata"
+
+mount -t ext4 -o ro /dev/loop0 /lower || die "mount system.img"
+mount -t tmpfs -o mode=0755 tmpfs /upper
+mkdir /upper/u /upper/w
+gzip -dc "$IMG/ramdisk.img" | (cd /upper/u && cpio -idmu 2>/dev/null) || die "unpack ramdisk.img"
+mount -t overlay overlay \
+    -o lowerdir=/lower,upperdir=/upper/u,workdir=/upper/w /newroot || die "overlay"
+
+mount -t ext4 -o ro /dev/loop1 /newroot/vendor || die "mount vendor.img"
+mount -t ext4 -o rw,noatime /dev/loop2 /newroot/data || die "mount userdata.img (not formatted?)"
+
+log "handing over to Android init"
+exec switch_root /newroot /init || die "switch_root failed"

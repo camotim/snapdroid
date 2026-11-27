@@ -1,0 +1,8 @@
+# Used as /fstab.book4edge, /first_stage_ramdisk/fstab.book4edge (ramdisk.img) and
+# /vendor/etc/fstab.book4edge (vendor.img). The initrd has already mounted
+# everything on /dev/loop0 (system), /dev/loop1 (vendor), /dev/loop2 (userdata).
+# BEST GUESS: how Android 17's first-stage init treats pre-mounted filesystems has
+# not been verified on this image; see README "Known unknowns".
+# <src>            <mnt_point> <type> <mnt_flags and options>                       <fs_mgr_flags>
+/dev/block/loop1   /vendor     ext4   ro,barrier=1                                  wait,first_stage_mount
+/dev/block/loop2   /data       ext4   noatime,nosuid,nodev,errors=panic             wait,check

@@ -1,0 +1,8 @@
+dist/
+out/
+kernel-out/
+*.img
+*.zip
+*.zip.0*
+firmware/*
+!firmware/.gitkeep

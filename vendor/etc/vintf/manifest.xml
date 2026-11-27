@@ -1,0 +1,24 @@
+<!-- Device (vendor) VINTF manifest. Must satisfy the framework compatibility matrix
+     of the GSI (level 202604). Declare each HAL your vendor image really ships. -->
+<manifest version="9.0" type="device" target-level="202604">
+    <!-- TODO as you add HAL binaries + init rc services to this image, e.g.:
+    <hal format="aidl">
+        <name>android.hardware.graphics.allocator</name>
+        <version>2</version>
+        <fqname>IAllocator/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.graphics.composer3</name>
+        <version>4</version>
+        <fqname>IComposer/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.health</name>
+        <version>3</version>
+        <fqname>IHealth/default</fqname>
+    </hal>
+    -->
+    <sepolicy>
+        <version>202604.0</version>
+    </sepolicy>
+</manifest>
