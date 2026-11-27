@@ -29,6 +29,8 @@ param(
     [string]$PartitionLabel = 'ANDROID',
     [switch]$UseExistingPartition,
     [switch]$MakeDefault,
+    [switch]$SkipFirmware,
+    [switch]$DownloadFirmware,
     [switch]$Uninstall
 )
 
@@ -166,6 +168,82 @@ if (-not $sysParts.Count) {
 }
 if (-not $sysParts.Count) { throw 'No android-book4edge-system.zip.* parts found.' }
 
+# ------------------------------------------- Samsung-signed firmware (Windows)
+# The audio/compute DSP, GPU zap shader and video blobs are signed by Samsung/Qualcomm for this
+# board and are not redistributable, so they never travel in the release. They are copied from
+# THIS PC's Windows DriverStore (or, with -DownloadFirmware, from Samsung's own driver pack) to
+# <drive>:\android\firmware, where the initrd picks them up. Anatase's 15" device tree loads
+# them from qcom/x1p42100/SAMSUNG/NP750XQB/ on every unit, including NP750XQA ones.
+$FirmwareSubdir = 'firmware\qcom\x1p42100\SAMSUNG\NP750XQB'
+$SamsungPackUrl = 'https://downloadcenter.samsung.com/content/DR/202507/20250721081640119/BASW-A4325A01_1063.zip'
+$SamsungPackSha256 = '04b1d92deacf4ff7848224c7f3d5061618678d19c585ccb47786e672a719a843'
+$FirmwareRequired = @('qcadsp8380.mbn', 'qccdsp8380.mbn', 'qcdxkmsucpurwa.mbn', 'adsp_dtbs.elf', 'cdsp_dtbs.elf')
+$FirmwareOptional = @('qcvss8380.mbn', 'qcvss8380_pa.mbn', 'adspr.jsn', 'adsps.jsn', 'adspua.jsn', 'cdspr.jsn', 'battmgr.jsn')
+# SHA-256 values these files were verified with (2025 pack: omacom/omarchy-pkgs
+# samsung-galaxy-book4-edge-15-firmware; 2024 pack: ciscobugger/book4-edge-linux).
+$FirmwareKnown = @{
+    'qcadsp8380.mbn'     = @('d9477c06da25b770d88ebd04a2d46416a5ecd7bd56576e9df65e544f99715ff0', 'b38997ed85148c2431cddf779b03589091be20cc94f2ed832b8bd6f39f466f1a')
+    'qccdsp8380.mbn'     = @('3095d8864934238f4d31d5a6a097c97fbf9fe61638a7ad374c97654318381bbd', '4a67a03367f2eff2f8a0e867ca25d2bf2fcd5aee3e41e2c9f436c804e257c789')
+    'qcdxkmsucpurwa.mbn' = @('b2823a89d077bcd78150d06e97cc5ab61cfbbbb3c9577111ad589509acc8bca6', 'dbab90d2ce98dc49e57e3a7f72dd4847d11297642381b2e030f30f7701d954b2')
+    'adsp_dtbs.elf'      = @('4384c2debe4fa3c4075df433642405cfc76123dc1d1d2b32274a6ebec45765bb', 'e5749363f0058c94f7efe46a4b0aed9d5d9541398870de979cd9a92b820347f9')
+    'cdsp_dtbs.elf'      = @('2a5584ca2fc7d476407d045f38335730c54297fe1d37097356d6c7e5270063f2', '93941f040da14b8305d39579686d886706d22954a538b03da676c1aaa191797f')
+    'qcvss8380_pa.mbn'   = @('64c6666df28ed53d40ea5a5f17950474aaf2120bebc5fc5c28c0b0ccb2c51349')
+    'adspr.jsn'          = @('e9ba7199626b0c03f2ec02822d744f678ad567fe0625a28fe5f5908b7281e9db')
+    'adsps.jsn'          = @('19b1396b5e2c0d14fb8a4eb8e47181df7f62989f4af519b439cf0ee45a46f76e')
+    'adspua.jsn'         = @('d65dc1aedce2c1131da8ffaed7dcffc05cc9c58da491e0c39acb2ac5b3f4bc1d')
+    'cdspr.jsn'          = @('7e46c515ab1bb012768be6e961eca69b1c8aad9af1cbac886b3b5ae8d4228f64')
+}
+
+function Find-FirmwareFiles([string]$Root, [string[]]$Names) {
+    $found = @{}
+    Get-ChildItem -Path $Root -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $Names -contains $_.Name } |
+        ForEach-Object {
+            if (-not $found.ContainsKey($_.Name)) { $found[$_.Name] = @() }
+            $found[$_.Name] += $_
+        }
+    return $found
+}
+
+function Install-SamsungFirmware([string]$Dest) {
+    Step 'Collecting Samsung-signed firmware from this Windows install'
+    $all = $FirmwareRequired + $FirmwareOptional
+    $found = Find-FirmwareFiles (Join-Path $env:SystemRoot 'System32\DriverStore\FileRepository') $all
+    $missing = @($FirmwareRequired | Where-Object { -not $found.ContainsKey($_) })
+    if ($missing.Count -gt 0 -and $DownloadFirmware) {
+        Step "Not in the DriverStore ($($missing -join ', ')); downloading Samsung's driver pack"
+        $zip = Join-Path $WorkDir 'samsung-basw.zip'
+        & curl.exe -L --fail --retry 3 -C - -o $zip $SamsungPackUrl
+        if ($LASTEXITCODE -ne 0) { throw 'Downloading the Samsung driver pack failed.' }
+        if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $SamsungPackSha256.ToUpper()) { throw 'Samsung driver pack checksum mismatch.' }
+        $ex = Join-Path $WorkDir 'samsung-basw'
+        New-Item -ItemType Directory -Force -Path $ex | Out-Null
+        & tar.exe -xf $zip -C $ex
+        $pack = Find-FirmwareFiles $ex $all
+        foreach ($k in $pack.Keys) { $found[$k] = $pack[$k] }   # the pack's files win
+    }
+    $missing = @($FirmwareRequired | Where-Object { -not $found.ContainsKey($_) })
+    if ($missing.Count -gt 0) {
+        throw "Firmware not found: $($missing -join ', '). Install Samsung's Qualcomm drivers in Windows first, or rerun with -DownloadFirmware (or -SkipFirmware to add it by hand)."
+    }
+    New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+    foreach ($name in $all) {
+        if (-not $found.ContainsKey($name)) { Write-Host "    --  $name (not found, optional)"; continue }
+        $cands = @($found[$name])
+        $pick = $null
+        foreach ($c in $cands) {
+            $h = (Get-FileHash $c.FullName -Algorithm SHA256).Hash.ToLower()
+            if ($FirmwareKnown.ContainsKey($name) -and ($FirmwareKnown[$name] -contains $h)) { $pick = $c; break }
+        }
+        if ($pick) { Write-Host "    ok  $name (verified)" }
+        else {
+            $pick = $cands | Sort-Object Length -Descending | Select-Object -First 1
+            Warn "$name matches no verified hash (newer driver pack?); using the largest of $($cands.Count): $($pick.FullName)"
+        }
+        Copy-Item $pick.FullName (Join-Path $Dest $name) -Force
+    }
+}
+
 # -------------------------------------------------------- exFAT partition
 function Get-AndroidDrive {
     $v = Get-Volume | Where-Object { $_.FileSystemLabel -eq $PartitionLabel -and $_.FileSystem -eq 'exFAT' -and $_.DriveLetter } | Select-Object -First 1
@@ -207,6 +285,12 @@ Remove-Item $joined -Force
 Step 'Copying vendor.img and ramdisk.img'
 Copy-Item (Join-Path $PayloadDir 'vendor.img') $dest -Force
 Copy-Item (Join-Path $PayloadDir 'ramdisk.img') $dest -Force
+
+if (-not $SkipFirmware) {
+    Install-SamsungFirmware (Join-Path $dest $FirmwareSubdir)
+} else {
+    Warn "-SkipFirmware: put the firmware in $dest\$FirmwareSubdir yourself, or the GPU, audio and battery will not work."
+}
 
 Step 'Verifying checksums'
 foreach ($line in Get-Content (Join-Path $PayloadDir 'SHA256SUMS')) {
