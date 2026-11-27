@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Builds initrd.img: static busybox + the init script + the kernel modules named
-# in modules/initrd.list (with dependencies, decompressed) + firmware/.
+# Builds initrd.img: static busybox + the init script + the kernel modules named in
+# modules/storage.list (stage 1) and modules/late.list (stage 2), with dependencies,
+# decompressed, + firmware/ (redistributable linux-firmware files only).
+# Samsung-signed firmware is NOT baked in: install.ps1 copies it to the exFAT volume and the
+# initrd loads it from there.
 # usage: scripts/build-initrd.sh <kernel-out-dir> <output-initrd.img>
 # Needs on the build host: busybox-static kmod cpio zstd xz-utils (aarch64 host).
 set -euo pipefail
@@ -26,19 +29,22 @@ ln -s busybox "$T/bin/sh"
 install -m755 "$HERE/initrd/init" "$T/init"
 
 echo "== modules"
-names=$(sed -e 's/#.*//' "$HERE/modules/initrd.list" | tr -s ' \t' '\n' | grep -v '^$' || true)
 : > "$WORK/paths"
-: > "$T/etc/modules.list"
-for m in $names; do
-    echo "$m" >> "$T/etc/modules.list"
-    modprobe -d "$KROOT" -S "$KVER" --show-depends "$m" 2>/dev/null \
-        | awk '$1=="insmod"{print $2}' >> "$WORK/paths" || true
+for stage in storage late; do
+    LIST=$HERE/modules/$stage.list
+    [ -f "$LIST" ] || { echo "missing $LIST" >&2; exit 1; }
+    : > "$T/etc/modules.$stage"
+    for m in $(sed -e 's/#.*//' "$LIST" | tr -s ' \t' '\n' | grep -v '^$' || true); do
+        echo "$m" >> "$T/etc/modules.$stage"
+        modprobe -d "$KROOT" -S "$KVER" --show-depends "$m" 2>/dev/null \
+            | awk '$1=="insmod"{print $2}' >> "$WORK/paths" || true
+    done
 done
 sort -u "$WORK/paths" | while read -r p; do
     rel=${p#"$KROOT"/}
     mkdir -p "$T/$(dirname "$rel")"
     case $p in
-        *.ko.xz)  xz -dc "$p"   > "$T/${rel%.xz}" ;;
+        *.ko.xz)  xz -dc "$p"    > "$T/${rel%.xz}" ;;
         *.ko.zst) zstd -dcq "$p" > "$T/${rel%.zst}" ;;
         *.ko)     cp "$p" "$T/$rel" ;;
     esac
@@ -47,6 +53,13 @@ cp "$KROOT/lib/modules/$KVER"/modules.builtin* "$KROOT/lib/modules/$KVER/modules
    "$T/lib/modules/$KVER/" 2>/dev/null || true
 depmod -b "$T" "$KVER"
 echo "   $(find "$T/lib/modules" -name '*.ko' | wc -l) modules in initrd"
+# A module named in a list but absent from this kernel is only worth a warning
+for stage in storage late; do
+    while read -r m; do
+        modprobe -d "$KROOT" -S "$KVER" --show-depends "$m" >/dev/null 2>&1 \
+            || echo "   note: $m (modules.$stage) not found as a module; fine if it is built in"
+    done < "$T/etc/modules.$stage"
+done
 
 if [ -d "$HERE/firmware" ]; then
     cp -a "$HERE/firmware/." "$T/lib/firmware/"

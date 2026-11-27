@@ -1,14 +1,17 @@
 #!/bin/busybox sh
-# Android-x86 style initrd for Snapdragon X (Galaxy Book4 Edge).
+# Android-x86 style initrd for Snapdragon X (Galaxy Book4 Edge, eUFS storage).
 #
-#   exFAT partition: <DIR>/system.img vendor.img ramdisk.img userdata.img
+#   stage 1: load storage modules (UFS PHY/host, exfat, ext4, overlay, loop ...)
+#   find the exFAT partition holding <DIR>/system.img vendor.img ramdisk.img userdata.img
+#   copy <DIR>/firmware/ to /lib/firmware (Samsung-signed DSP/GPU blobs live there)
+#   stage 2: load the rest (remoteproc, display/GPU, battery/charger ...) now that firmware exists
 #   -> loop0 = system (ro), loop1 = vendor (ro), loop2 = userdata (rw)
 #   -> / = overlay(lower = system.img, upper = tmpfs filled from ramdisk.img)
 #   -> switch_root into it and let Android's init take over
 #
 # Kernel cmdline knobs:
 #   androidimg.dir=android   directory holding the images on the exFAT volume
-#   androidimg.shell=1       drop to a shell instead of booting Android
+#   androidimg.shell=1       stop after stage 1 and drop to a shell
 /bin/busybox --install -s /bin
 export PATH=/bin:/sbin
 
@@ -21,7 +24,7 @@ mkdir -p /dev/pts
 log() { echo "[android-initrd] $*"; echo "[android-initrd] $*" >/dev/kmsg 2>/dev/null; }
 die() {
     log "FATAL: $*"
-    log "dropping to a shell; type 'exit' to retry nothing, reboot with 'reboot -f'"
+    log "dropping to a shell; 'reboot -f' to restart"
     exec setsid cttyhack sh
 }
 cmd() {
@@ -29,22 +32,25 @@ cmd() {
         case $w in "$1"=*) echo "${w#*=}" ;; esac
     done
 }
+load_list() {
+    [ -f "$1" ] || return 0
+    while read -r m; do
+        [ -n "$m" ] || continue
+        modprobe "$m" 2>/dev/null || log "module not loaded: $m"
+    done < "$1"
+}
 
 DIR=$(cmd androidimg.dir)
 [ -n "$DIR" ] || DIR=android
 
-log "loading modules"
-if [ -f /etc/modules.list ]; then
-    while read -r m; do
-        [ -n "$m" ] || continue
-        modprobe "$m" 2>/dev/null || log "module not loaded: $m"
-    done < /etc/modules.list
-fi
+log "stage 1 modules (storage)"
+load_list /etc/modules.storage
 
 [ "$(cmd androidimg.shell)" = 1 ] && die "androidimg.shell=1 requested"
 
+# UFS shows up as /dev/sd*; the exFAT partition is whichever one has <DIR>/system.img
 find_images() {
-    for dev in /dev/nvme*n*p* /dev/sd?[0-9]* /dev/mmcblk*p*; do
+    for dev in /dev/sd?[0-9]* /dev/nvme*n*p* /dev/mmcblk*p*; do
         [ -b "$dev" ] || continue
         mount -t exfat -o rw,noatime "$dev" /mnt 2>/dev/null || continue
         if [ -f "/mnt/$DIR/system.img" ]; then
@@ -59,7 +65,7 @@ find_images() {
 n=0
 until find_images; do
     n=$((n + 1))
-    [ "$n" -gt 40 ] && die "no exFAT partition with $DIR/system.img (is nvme/pcie loaded?)"
+    [ "$n" -gt 40 ] && die "no exFAT partition with $DIR/system.img (is ufs_qcom loaded? see 'ls /dev/sd*')"
     sleep 1
 done
 
@@ -67,6 +73,18 @@ IMG=/mnt/$DIR
 for f in system vendor ramdisk userdata; do
     [ -f "$IMG/$f.img" ] || die "missing $IMG/$f.img"
 done
+
+if [ -d "$IMG/firmware" ]; then
+    log "copying firmware from the exFAT volume"
+    mkdir -p /lib/firmware
+    cp -a "$IMG/firmware/." /lib/firmware/ || log "firmware copy reported errors"
+else
+    log "no $DIR/firmware on the exFAT volume: Samsung DSP/GPU firmware missing, expect no GPU/audio/battery"
+fi
+
+log "stage 2 modules (remoteproc, display/GPU, battery/charger)"
+load_list /etc/modules.late
+sleep 2
 
 log "setting up loop devices"
 losetup /dev/loop0 "$IMG/system.img"   || die "losetup system"
@@ -77,6 +95,11 @@ mount -t ext4 -o ro /dev/loop0 /lower || die "mount system.img"
 mount -t tmpfs -o mode=0755 tmpfs /upper
 mkdir /upper/u /upper/w
 gzip -dc "$IMG/ramdisk.img" | (cd /upper/u && cpio -idmu 2>/dev/null) || die "unpack ramdisk.img"
+# Android loads firmware later too (remoteprocs restarting, Wi-Fi/BT): keep it in the new root
+if [ -d "$IMG/firmware" ]; then
+    mkdir -p /upper/u/lib/firmware
+    cp -a "$IMG/firmware/." /upper/u/lib/firmware/ 2>/dev/null
+fi
 mount -t overlay overlay \
     -o lowerdir=/lower,upperdir=/upper/u,workdir=/upper/w /newroot || die "overlay"
 

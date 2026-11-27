@@ -1,0 +1,27 @@
+# Stage 2: loaded after the exFAT volume is mounted and its firmware/ folder has been copied
+# to /lib/firmware, because these need the Samsung-signed DSP/GPU firmware (adsp, cdsp, GPU zap).
+# Order roughly follows ciscobugger's list; modprobe handles real dependencies.
+qcom_pd_mapper
+qcom_q6v5_pas
+pmic_glink
+pmic_glink_altmode
+qcom_battmgr
+llcc_qcom
+qcom_cpucp_mbox
+icc_bwmon
+dispcc_x1e80100
+gpucc_x1p42100
+panel_edp
+pwm_bl
+leds_qcom_lpg
+phy_snps_eusb2
+phy_nxp_ptn3222
+phy_qcom_qmp_combo
+phy_qcom_qmp_usb
+phy_qcom_qmp_pcie
+msm
+# Anatase's EmuEC Type-C/charger driver (CONFIG_TYPEC_SAMSUNG_EMUEC=m): without it the
+# machine does not charge properly
+samsung_emuec
+# /dev/i2c-* for debugging the charger/PD controllers
+i2c_dev

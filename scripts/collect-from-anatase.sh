@@ -6,8 +6,11 @@
 #   tar -C firmware -czf firmware.tar.gz .
 #   config/cmdline.txt     kernel command line (minus root/boot-specific params)
 #   config/anatase.config  the running kernel's config (compare with check-android-config.sh)
-#   modules/initrd.list    modules currently loaded (= what your hardware needs)
-#   firmware/              firmware files those modules and the device tree request
+#   modules/lsmod-anatase.txt  modules currently loaded: a REFERENCE to compare with
+#                          modules/storage.list and modules/late.list (not used directly)
+#   firmware/              redistributable linux-firmware files those modules request.
+#                          Samsung-signed files (.../SAMSUNG/...) are skipped: install.ps1
+#                          takes them from your own Windows install.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p config modules firmware
@@ -24,17 +27,19 @@ else cp "/boot/config-$(uname -r)" config/anatase.config; fi
 scripts/check-android-config.sh config/anatase.config || true
 
 echo "== loaded modules"
-lsmod | awk 'NR>1{print $1}' > modules/initrd.list
-wc -l modules/initrd.list
+lsmod | awk 'NR>1{print $1}' | sort > modules/lsmod-anatase.txt
+wc -l modules/lsmod-anatase.txt
 
 echo "== firmware"
 fwlist=$(mktemp)
 # 1. firmware named by the loaded modules
-while read -r m; do modinfo -F firmware "$m" 2>/dev/null; done < modules/initrd.list >> "$fwlist"
+while read -r m; do modinfo -F firmware "$m" 2>/dev/null; done < modules/lsmod-anatase.txt >> "$fwlist"
 # 2. firmware named in the device tree (remoteproc/adreno/etc.)
 find /proc/device-tree -name 'firmware-name' -exec cat {} + 2>/dev/null | tr '\0' '\n' >> "$fwlist"
 sort -u "$fwlist" | while read -r fw; do
     [ -n "$fw" ] || continue
+    case $fw in */SAMSUNG/*) echo "skip (Samsung-signed, comes from Windows): $fw"; continue ;; esac
+    case $fw in ath12k/*/board-2.bin) echo "skip (board file must be built locally): $fw"; continue ;; esac
     for cand in "/lib/firmware/$fw" "/lib/firmware/$fw.zst" "/lib/firmware/$fw.xz"; do
         if [ -e "$cand" ]; then
             (cd /lib/firmware && cp -aL --parents "${cand#/lib/firmware/}" "$OLDPWD/firmware/")
@@ -44,4 +49,5 @@ sort -u "$fwlist" | while read -r fw; do
 done
 rm -f "$fwlist"
 du -sh firmware
-echo "Done. Review, then commit config/ modules/ firmware/."
+echo "Done. Review, then commit config/ and firmware/. Merge anything missing from"
+echo "modules/lsmod-anatase.txt into modules/storage.list or modules/late.list by hand."

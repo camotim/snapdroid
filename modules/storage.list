@@ -1,0 +1,17 @@
+# Stage 1: loaded BEFORE the initrd looks for the exFAT partition. The Galaxy Book4 Edge
+# boots from eUFS (not NVMe): UFS PHY + host controller, then the filesystems we mount.
+# The keyboard's I2C-HID path is here too so the rescue shell (androidimg.shell=1) is usable.
+# Names are resolved with their dependencies by modprobe. Source: ciscobugger/book4-edge-linux
+# boot/mkinitcpio-book4.conf (known-good on this board) plus our own filesystems.
+phy_qcom_qmp_ufs
+ufs_qcom
+sd_mod
+loop
+exfat
+nls_utf8
+ext4
+overlay
+erofs
+f2fs
+i2c_qcom_geni
+i2c_hid_of
