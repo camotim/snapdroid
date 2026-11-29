@@ -12,6 +12,34 @@ release zips; `install.ps1` installs them from Windows.
 > was available), and Android's first-stage init accepting this layout.
 > Read "Known unknowns" before you run anything on your only laptop.
 
+## Target hardware (what the research found)
+
+Samsung Galaxy Book4 Edge 15.6": **NP750XQB**, Snapdragon X Plus **X1P42100** (Windows
+reports it as X126100), 16 GB, **eUFS 4.0 storage (no NVMe)**, Elan touchpad. Sources:
+`ciscobugger/book4-edge-linux`, Omarchy discussion #15860 and omarchy-pkgs #2303/#3240, and the
+Anatase `patchwork` tree.
+
+- **Boot with `efi=noruntime`**: no EFI variable runtime services; the kernel hangs early
+  without it. `config/cmdline.txt` has it with `clk_ignore_unused pd_ignore_unused`.
+- **Boot path is free.** Your firmware boots entries from any path (ciscobugger's note that his
+  must live at `\EFI\Microsoft\Boot\bootmgfw.efi` does not apply), so the installer just adds a
+  firmware entry for rEFInd. Reorder it in the firmware menu; keep Windows Boot Manager second as a
+  fail-safe. `-SeparateEsp` puts the boot files on their own FAT32 volume labelled `ANDROID_ESP`
+  instead of the Windows EFI partition, so Windows servicing never touches them.
+- **No touchscreen on this model.** Input is keyboard + touchpad only; the vendor image declares
+  `faketouch`. Android's input stack classifies by evdev capabilities, so no touchpad IDC is needed.
+- **Anatase's 15" tree already has your Elan touchpad** (`touchpad@15`, `hid-descr-addr = <0x1>`;
+  the same values as omarchy-pkgs #3240) and the EmuEC Type-C/charger driver
+  (`CONFIG_TYPEC_SAMSUNG_EMUEC=m`), so neither needs patching here.
+- **Samsung-signed firmware** is loaded from `qcom/x1p42100/SAMSUNG/NP750XQB/` on every 15" unit:
+  `qcadsp8380.mbn`, `adsp_dtbs.elf`, `qccdsp8380.mbn`, `cdsp_dtbs.elf`, `qcdxkmsucpurwa.mbn`
+  (GPU zap), `qcvss8380.mbn` (video). Without them: no GPU, audio or battery state.
+- **Known upstream problems** (not fixable here): s2idle resume is intermittent (UFS PHY
+  timeout on suspend entry), Bluetooth HFP crashes the WCN7850, no fingerprint reader in the
+  DT, USB-C dock video/charging only if attached at boot, no working RTC (stale clock until
+  NTP), Wi-Fi needs a board file built locally (`scripts/make-board-2.sh` in ciscobugger's
+  repo; its licence forbids shipping it).
+
 ## How it fits together
 
 ```
@@ -45,13 +73,13 @@ image, and `switch_root`s into Android's `init`.
 
 ## Setup
 
-1. Create a GitHub repo (the installer defaults to `camotim/android-book4edge`; change
-   `-Repo` or the default in `install.ps1` if you name it differently) and push this.
+1. The installer defaults to `-Repo camotim/snapdroid`.
 2. **On your working Anatase install**, from the repo root:
-   `sudo scripts/collect-from-anatase.sh`, then commit `config/` and `modules/`. This
-   replaces my guessed module list with the exact modules your laptop loads; without it the
-   initrd probably cannot see your NVMe or GPU. It also gathers the firmware those drivers
-   request into `firmware/` (git-ignored on purpose, see "Firmware and licensing").
+   `sudo scripts/collect-from-anatase.sh`, then commit `config/` and `firmware/`. It writes
+   `modules/lsmod-anatase.txt` as a reference: compare it with `modules/storage.list` and
+   `modules/late.list` (which already carry the known-good Book4 Edge set) and add anything
+   your machine loads that they lack. Only redistributable linux-firmware files are collected;
+   Samsung-signed ones are skipped (see "Firmware and licensing").
 3. Check the report it prints (or `scripts/check-android-config.sh config/anatase.config`).
    Add missing options as `kernel/config-overrides/CONFIG_*` files.
 4. Tag and push: `git tag v0.1.0 && git push --tags`. The workflow runs
@@ -60,22 +88,26 @@ image, and `switch_root`s into Android's `init`.
 5. On Windows, in an **elevated** PowerShell:
    ```powershell
    Set-ExecutionPolicy -Scope Process Bypass
-   irm https://github.com/camotim/android-book4edge/releases/latest/download/install.ps1 -OutFile install.ps1
+   irm https://github.com/camotim/snapdroid/releases/latest/download/install.ps1 -OutFile install.ps1
    .\install.ps1            # shrinks C: by 24 GB; use -PartitionSizeGB or -UseExistingPartition
    ```
    Disable Secure Boot, have your BitLocker key ready, and back up first. Boot via the
-   firmware menu entry "rEFInd (Android)". Remove everything with `.\install.ps1 -Uninstall`.
+   firmware menu entry "rEFInd (Android)" (F10 on Samsung). To keep the boot files off the Windows
+   EFI partition, create a FAT32 volume labelled `ANDROID_ESP` first and run with `-SeparateEsp` (the
+   script prints the commands if it is missing). Remove everything with
+   `.\install.ps1 -Uninstall`.
 
 ## Firmware and licensing
 
-The GPU/DSP/Wi-Fi firmware on a Snapdragon X laptop is largely proprietary (some is
-extracted from Windows) and is **not** redistributable. `firmware/` is git-ignored. To
-bundle it, run `tar -C firmware -czf firmware.tar.gz .`, host the file somewhere private and
-set it as the `FIRMWARE_URL` repository secret; CI then adds it to `initrd.img` and
-`vendor.img`. Those images then contain the blobs, so **keep the repo and its releases
-private** (a private release can't be downloaded anonymously: fetch the three kinds of
-assets with the browser or `gh release download`, put them next to `install.ps1`, and run it
-from that folder; it uses local files when present).
+The DSP/GPU/video blobs are signed by Samsung/Qualcomm for this board and are **not
+redistributable**, so the release contains none of them. `install.ps1` copies them from your own
+Windows DriverStore (SHA-256 checked against the values verified by ciscobugger and
+omarchy-pkgs) into `<ANDROID drive>:\android\firmware\qcom\x1p42100\SAMSUNG\NP750XQB`.
+The initrd loads them from there before starting the DSPs and the GPU driver. If Windows lacks
+them, rerun with `-DownloadFirmware` (fetches Samsung's pinned driver pack) or place them
+yourself and use `-SkipFirmware`. The repo and releases can therefore stay public.
+Redistributable linux-firmware files collected by `scripts/collect-from-anatase.sh` go in
+`firmware/` and into `initrd.img`.
 
 ## Known unknowns (where I expect the first failures)
 
@@ -90,7 +122,8 @@ from that folder; it uses local files when present).
   to fail until then.
 - **Kernel config.** Rust binder is enabled in the Anatase config; verify Android userspace
   works against it. The checker lists other missing options.
-- **Initrd module list/firmware** may be incomplete (see Setup step 2).
+- **Initrd module lists** are ciscobugger's known-good set plus our filesystems and the EmuEC
+  driver, not yet run through this initrd; compare with `modules/lsmod-anatase.txt` (Setup step 2).
 - **No 32-bit.** Oryon cores are AArch64-only, so `ro.zygote=zygote64`.
 - **`dtb=` loading.** The EFI stub supports it (`CONFIG_EFI_ARMSTUB_DTB_LOADER=y` in the
   Anatase config); if rEFInd/firmware does not pass it through, switch to GRUB or systemd-boot

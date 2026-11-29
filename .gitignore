@@ -4,5 +4,5 @@ kernel-out/
 *.img
 *.zip
 *.zip.0*
-firmware/*
-!firmware/.gitkeep
+# Samsung-signed firmware is not redistributable: install.ps1 takes it from Windows
+firmware/**/SAMSUNG/

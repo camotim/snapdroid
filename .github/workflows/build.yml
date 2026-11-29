@@ -72,17 +72,6 @@ jobs:
           rm -f gsi.zip
           df -h /
 
-      - name: Fetch firmware (optional, from a private URL)
-        env:
-          FIRMWARE_URL: ${{ secrets.FIRMWARE_URL }}
-        run: |
-          if [ -n "$FIRMWARE_URL" ]; then
-            mkdir -p firmware
-            curl -L --fail --retry 3 "$FIRMWARE_URL" | tar -C firmware -xzf -
-          else
-            echo "No FIRMWARE_URL secret set: building without extra firmware"
-          fi
-
       - name: Build initrd
         run: scripts/build-initrd.sh kernel-out dist/payload/initrd.img
 
