@@ -8,6 +8,8 @@
   2. Copies system.img, vendor.img, ramdisk.img, userdata.img to <drive>:\android\.
   3. Copies kernel, DTB, initrd and rEFInd to the EFI System Partition.
   4. Adds a rEFInd boot entry to the firmware boot menu (Windows is untouched).
+     With -SeparateEsp the boot files go to your own FAT32 volume labelled ANDROID_ESP
+     instead of the Windows EFI partition, so Windows servicing never touches them.
 
   Run from the extracted payload zip, or standalone: it downloads what it needs
   from the GitHub release.
@@ -21,7 +23,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Repo = 'camotim/android-book4edge',
+    [string]$Repo = 'camotim/snapdroid',
     [string]$Tag = 'latest',
     [string]$WorkDir = (Join-Path $env:TEMP 'android-book4edge'),
     [string]$PayloadDir,
@@ -29,6 +31,8 @@ param(
     [string]$PartitionLabel = 'ANDROID',
     [switch]$UseExistingPartition,
     [switch]$MakeDefault,
+    [switch]$SeparateEsp,
+    [string]$EspLabel = 'ANDROID_ESP',
     [switch]$SkipFirmware,
     [switch]$DownloadFirmware,
     [switch]$Uninstall
@@ -66,8 +70,35 @@ function Mount-Esp {
     if ($LASTEXITCODE -ne 0) { throw "mountvol /S failed ($LASTEXITCODE)." }
     return @{ Letter = $l; Added = $true }
 }
+function Mount-SeparateEsp {
+    $v = Get-Volume | Where-Object { $_.FileSystemLabel -eq $EspLabel -and $_.FileSystem -eq 'FAT32' } | Select-Object -First 1
+    if (-not $v) {
+        throw @"
+No FAT32 volume labelled '$EspLabel' found. Create a small one first (elevated PowerShell),
+after freeing space on the disk, for example:
+
+  `$p = New-Partition -DiskNumber <n> -Size 512MB -GptType '$EspGptType'
+  Format-Volume -Partition `$p -FileSystem FAT32 -NewFileSystemLabel $EspLabel
+
+then rerun with -SeparateEsp. Afterwards put it first in the firmware boot order and keep
+Windows Boot Manager second.
+"@
+    }
+    if ($v.DriveLetter) { return @{ Letter = [string]$v.DriveLetter; Added = $false } }
+    $part = Get-Partition | Where-Object { $_.AccessPaths -contains $v.Path } | Select-Object -First 1
+    if (-not $part) { throw "Could not find the partition behind the '$EspLabel' volume." }
+    $l = Get-FreeLetter
+    Add-PartitionAccessPath -InputObject $part -AccessPath "${l}:\"
+    return @{ Letter = $l; Added = $true; Part = $part }
+}
+function Get-TargetEsp {
+    if ($SeparateEsp) { return Mount-SeparateEsp }
+    return Mount-Esp
+}
 function Dismount-Esp($e) {
-    if ($e.Added) { & mountvol.exe "$($e.Letter):" /D | Out-Null }
+    if (-not $e.Added) { return }
+    if ($e.Part) { Remove-PartitionAccessPath -InputObject $e.Part -AccessPath "$($e.Letter):\" }
+    else { & mountvol.exe "$($e.Letter):" /D | Out-Null }
 }
 
 function Get-BcdEntries {
@@ -85,7 +116,7 @@ function Get-BcdEntries {
 if ($Uninstall) {
     Step 'Removing the boot entry'
     foreach ($g in Get-BcdEntries) { & bcdedit.exe /delete $g | Out-Null; Write-Host "    deleted $g" }
-    $esp = Mount-Esp
+    $esp = Get-TargetEsp
     try {
         $root = "$($esp.Letter):\EFI"
         if (Test-Path "$root\android") { Remove-Item "$root\android" -Recurse -Force; Write-Host '    removed \EFI\android' }
@@ -305,7 +336,7 @@ foreach ($line in Get-Content (Join-Path $PayloadDir 'SHA256SUMS')) {
 
 # ------------------------------------------------------- ESP + rEFInd + BCD
 Step 'Installing boot files on the EFI System Partition'
-$esp = Mount-Esp
+$esp = Get-TargetEsp
 try {
     $efi = "$($esp.Letter):\EFI"
     New-Item -ItemType Directory -Force -Path "$efi\android", "$efi\refind" | Out-Null
@@ -334,24 +365,28 @@ menuentry "Android 17 (GSI, bare metal)" {
 $MarkerEnd
 "@
     Set-Content -Path $conf -Value ($text.TrimEnd() + "`r`n`r`n" + $stanza + "`r`n") -Encoding ASCII
-} finally { Dismount-Esp $esp }
 
-Step 'Adding a firmware boot entry for rEFInd'
-& bcdedit.exe /export (Join-Path $WorkDir 'bcd-backup') | Out-Null
-foreach ($g in Get-BcdEntries) { & bcdedit.exe /delete $g | Out-Null }
-$copyOut = (& bcdedit.exe /copy '{bootmgr}' /d $BcdDescription) -join ' '
-if ($copyOut -notmatch '(\{[0-9a-fA-F-]{36}\})') { throw "bcdedit /copy failed: $copyOut" }
-$guid = $Matches[1]
-& bcdedit.exe /set $guid path '\EFI\refind\refind_aa64.efi' | Out-Null
-if ($MakeDefault) { & bcdedit.exe /set '{fwbootmgr}' displayorder $guid /addfirst | Out-Null }
-else              { & bcdedit.exe /set '{fwbootmgr}' displayorder $guid /addlast  | Out-Null }
+    # The firmware boot entry is created while the ESP is mounted: for -SeparateEsp the entry
+    # must point at that partition (copying {bootmgr} would point at the Windows ESP).
+    Step 'Adding a firmware boot entry for rEFInd'
+    & bcdedit.exe /export (Join-Path $WorkDir 'bcd-backup') | Out-Null
+    foreach ($g in Get-BcdEntries) { & bcdedit.exe /delete $g | Out-Null }
+    $copyOut = (& bcdedit.exe /copy '{bootmgr}' /d $BcdDescription) -join ' '
+    if ($copyOut -notmatch '(\{[0-9a-fA-F-]{36}\})') { throw "bcdedit /copy failed: $copyOut" }
+    $guid = $Matches[1]
+    if ($SeparateEsp) { & bcdedit.exe /set $guid device "partition=$($esp.Letter):" | Out-Null }
+    & bcdedit.exe /set $guid path '\EFI\refind\refind_aa64.efi' | Out-Null
+    if ($MakeDefault) { & bcdedit.exe /set '{fwbootmgr}' displayorder $guid /addfirst | Out-Null }
+    else              { & bcdedit.exe /set '{fwbootmgr}' displayorder $guid /addlast  | Out-Null }
+} finally { Dismount-Esp $esp }
 
 Write-Host ''
 Write-Host 'Installed.' -ForegroundColor Green
 Write-Host "  Images:     $dest"
 Write-Host "  Boot entry: $BcdDescription ($guid)" -NoNewline
-Write-Host $(if ($MakeDefault) { ' (first in boot order)' } else { ' (added last; pick it from the firmware boot menu, F10 on Samsung)' })
+Write-Host $(if ($MakeDefault) { ' (first in boot order)' } else { ' (added last; reorder it in the firmware boot menu / F10)' })
+if ($SeparateEsp) { Write-Host "  Boot files: on the '$EspLabel' volume. Keep Windows Boot Manager second in the firmware boot order as a fail-safe." }
 Write-Host '  BCD backup: ' (Join-Path $WorkDir 'bcd-backup')
-Write-Host '  Remove:     .\install.ps1 -Uninstall'
+Write-Host ('  Remove:     .\install.ps1 -Uninstall' + $(if ($SeparateEsp) { ' -SeparateEsp' } else { '' }))
 Write-Host ''
 Write-Host 'Nothing here has been verified to reach the Android UI yet. Expect to read the initrd/kernel log.' -ForegroundColor Yellow
