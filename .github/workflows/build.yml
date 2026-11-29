@@ -4,6 +4,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      qemu_only:
+        description: 'Only build the kernel + initrd and run the QEMU smoke test (skip packaging/release)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -37,8 +42,97 @@ jobs:
           path: out/
           retention-days: 7
 
-  package:
+  initrd:
     needs: kernel
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel
+          path: kernel-out
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox-static kmod cpio zstd xz-utils file
+
+      - name: Build initrd
+        run: |
+          mkdir -p initrd-out
+          scripts/build-initrd.sh kernel-out initrd-out/initrd.img
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: initrd
+          path: initrd-out/initrd.img
+          retention-days: 7
+
+  qemu-smoke:
+    # Boots the real images on a generic QEMU aarch64 "virt" machine, WITHOUT the Snapdragon-specific
+    # parts (qemu/README.md). Always TCG: GitHub-hosted runners have no KVM, arm64 ones included.
+    # Runner defaults to arm64; set the repo variable QEMU_RUNNER=ubuntu-24.04 to use x86 (more disk).
+    needs: [kernel, initrd]
+    runs-on: ${{ vars.QEMU_RUNNER || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          df -h /
+
+      - name: Load config
+        run: grep -Ev '^\s*(#|$)' config/build.env >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel
+          path: kernel-out
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: initrd
+          path: initrd-out
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-arm qemu-efi-aarch64 e2fsprogs exfatprogs gdisk cpio unzip curl file
+
+      - name: Build the Android images
+        run: |
+          curl -L --fail --retry 3 -o gsi.zip "$GSI_URL"
+          sudo -E scripts/build-android.sh gsi.zip images
+          rm -f gsi.zip
+          df -h /
+
+      - name: Make the exFAT test disk
+        run: |
+          sudo qemu/make-disk.sh images android-test.img 1
+          sudo rm -rf images
+          df -h /
+
+      - name: Boot smoke test (TCG)
+        run: |
+          qemu/run.sh --smoke --accel tcg \
+            --kernel kernel-out/vmlinuz.efi --initrd initrd-out/initrd.img \
+            --disk android-test.img --log qemu-serial.log --timeout 3000
+
+      - name: Upload serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-serial-log
+          path: qemu-serial.log
+          retention-days: 7
+
+  package:
+    needs: [kernel, initrd]
+    if: ${{ !inputs.qemu_only }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -72,8 +166,10 @@ jobs:
           rm -f gsi.zip
           df -h /
 
-      - name: Build initrd
-        run: scripts/build-initrd.sh kernel-out dist/payload/initrd.img
+      - uses: actions/download-artifact@v4
+        with:
+          name: initrd
+          path: dist/payload
 
       - name: Stage kernel, DTB, rEFInd, cmdline
         run: |

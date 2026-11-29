@@ -69,6 +69,7 @@ image, and `switch_root`s into Android's `init`.
 | `scripts/collect-from-anatase.sh` | Run on your working Anatase install: cmdline, module list, firmware |
 | `scripts/check-android-config.sh` | Reports missing Android-relevant kernel options |
 | `vendor/`, `ramdisk/` | Contents of `vendor.img` / `ramdisk.img` |
+| `qemu/` | Generic QEMU/KVM/TCG test target: disk builder, runner, smoke test |
 | `modules/initrd.list`, `firmware/` | Modules and firmware placed in the initrd |
 
 ## Setup
@@ -108,6 +109,13 @@ them, rerun with `-DownloadFirmware` (fetches Samsung's pinned driver pack) or p
 yourself and use `-SkipFirmware`. The repo and releases can therefore stay public.
 Redistributable linux-firmware files collected by `scripts/collect-from-anatase.sh` go in
 `firmware/` and into `initrd.img`.
+
+## Testing without the laptop (QEMU)
+
+`qemu/` boots the same images and initrd on a generic aarch64 QEMU machine with the Snapdragon-only
+parts switched off (`androidimg.qemu=1`), which is the cheapest way to find out whether Android's
+first-stage init accepts this layout. CI runs it as the `qemu-smoke` job (always TCG: GitHub
+runners have no KVM); locally see `qemu/README.md`.
 
 ## Known unknowns (where I expect the first failures)
 
