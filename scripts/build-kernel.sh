@@ -23,8 +23,29 @@ git rev-parse HEAD | tee "$OUT/patchwork-commit.txt"
 
 # Optional per-option overrides, one file per option, same format as
 # redhat/configs/fedora/generic/CONFIG_*. Empty by default.
+applied=0
 if compgen -G "$REPO_DIR/kernel/config-overrides/CONFIG_*" >/dev/null; then
     cp -v "$REPO_DIR"/kernel/config-overrides/CONFIG_* redhat/configs/fedora/generic/
+    applied=1
+fi
+
+# Extra patches (kernel/patches/*.patch). A patch that no longer applies is skipped with a
+# warning so a rebase of the Anatase branch cannot break the build. They are committed because
+# `make dist-srpm` builds its source tarball from git.
+shopt -s nullglob
+for p in "$REPO_DIR"/kernel/patches/*.patch; do
+    if git apply --check "$p" 2>/dev/null; then
+        git apply "$p"
+        applied=1
+        echo "applied $(basename "$p")"
+    else
+        echo "WARNING: $(basename "$p") does not apply to this tree, skipped" >&2
+    fi
+done
+shopt -u nullglob
+if [ "$applied" = 1 ]; then
+    git add -A
+    git -c user.name="snapdroid CI" -c user.email="ci@invalid" commit -q -m "snapdroid: kernel/patches"
 fi
 
 # Same command as the patchwork README
