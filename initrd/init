@@ -12,6 +12,8 @@
 # Kernel cmdline knobs:
 #   androidimg.dir=android   directory holding the images on the exFAT volume
 #   androidimg.shell=1       stop after stage 1 and drop to a shell
+#   androidimg.qemu=1        generic QEMU/KVM test (see qemu/): load the virtio modules, skip the
+#                            Snapdragon-specific stage 2 and the Samsung firmware
 /bin/busybox --install -s /bin
 export PATH=/bin:/sbin
 
@@ -43,14 +45,20 @@ load_list() {
 DIR=$(cmd androidimg.dir)
 [ -n "$DIR" ] || DIR=android
 
+QEMU=$(cmd androidimg.qemu)
+
 log "stage 1 modules (storage)"
 load_list /etc/modules.storage
+if [ "$QEMU" = 1 ]; then
+    log "qemu test mode: virtio modules, no Snapdragon stage 2, no Samsung firmware"
+    load_list /etc/modules.qemu
+fi
 
 [ "$(cmd androidimg.shell)" = 1 ] && die "androidimg.shell=1 requested"
 
 # UFS shows up as /dev/sd*; the exFAT partition is whichever one has <DIR>/system.img
 find_images() {
-    for dev in /dev/sd?[0-9]* /dev/nvme*n*p* /dev/mmcblk*p*; do
+    for dev in /dev/sd?[0-9]* /dev/vd?[0-9]* /dev/nvme*n*p* /dev/mmcblk*p*; do
         [ -b "$dev" ] || continue
         mount -t exfat -o rw,noatime "$dev" /mnt 2>/dev/null || continue
         if [ -f "/mnt/$DIR/system.img" ]; then
@@ -74,7 +82,9 @@ for f in system vendor ramdisk userdata; do
     [ -f "$IMG/$f.img" ] || die "missing $IMG/$f.img"
 done
 
-if [ -d "$IMG/firmware" ]; then
+if [ "$QEMU" = 1 ]; then
+    log "qemu: firmware not needed"
+elif [ -d "$IMG/firmware" ]; then
     log "copying firmware from the exFAT volume"
     mkdir -p /lib/firmware
     cp -a "$IMG/firmware/." /lib/firmware/ || log "firmware copy reported errors"
@@ -82,9 +92,11 @@ else
     log "no $DIR/firmware on the exFAT volume: Samsung DSP/GPU firmware missing, expect no GPU/audio/battery"
 fi
 
-log "stage 2 modules (remoteproc, display/GPU, battery/charger)"
-load_list /etc/modules.late
-sleep 2
+if [ "$QEMU" != 1 ]; then
+    log "stage 2 modules (remoteproc, display/GPU, battery/charger)"
+    load_list /etc/modules.late
+    sleep 2
+fi
 
 log "setting up loop devices"
 losetup /dev/loop0 "$IMG/system.img"   || die "losetup system"
@@ -96,7 +108,7 @@ mount -t tmpfs -o mode=0755 tmpfs /upper
 mkdir /upper/u /upper/w
 gzip -dc "$IMG/ramdisk.img" | (cd /upper/u && cpio -idmu 2>/dev/null) || die "unpack ramdisk.img"
 # Android loads firmware later too (remoteprocs restarting, Wi-Fi/BT): keep it in the new root
-if [ -d "$IMG/firmware" ]; then
+if [ "$QEMU" != 1 ] && [ -d "$IMG/firmware" ]; then
     mkdir -p /upper/u/lib/firmware
     cp -a "$IMG/firmware/." /upper/u/lib/firmware/ 2>/dev/null
 fi

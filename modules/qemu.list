@@ -1,0 +1,7 @@
+# Loaded only with androidimg.qemu=1 (generic QEMU virt machine, see qemu/): virtio disk,
+# network, GPU and input. Harmless on real hardware (never loaded there).
+virtio_pci
+virtio_blk
+virtio_net
+virtio_gpu
+virtio_input

@@ -30,9 +30,12 @@ install -m755 "$HERE/initrd/init" "$T/init"
 
 echo "== modules"
 : > "$WORK/paths"
-for stage in storage late; do
+for stage in storage late qemu; do
     LIST=$HERE/modules/$stage.list
-    [ -f "$LIST" ] || { echo "missing $LIST" >&2; exit 1; }
+    if [ ! -f "$LIST" ]; then
+        [ "$stage" = qemu ] && continue   # optional: only for the QEMU test
+        echo "missing $LIST" >&2; exit 1
+    fi
     : > "$T/etc/modules.$stage"
     for m in $(sed -e 's/#.*//' "$LIST" | tr -s ' \t' '\n' | grep -v '^$' || true); do
         echo "$m" >> "$T/etc/modules.$stage"
@@ -54,7 +57,8 @@ cp "$KROOT/lib/modules/$KVER"/modules.builtin* "$KROOT/lib/modules/$KVER/modules
 depmod -b "$T" "$KVER"
 echo "   $(find "$T/lib/modules" -name '*.ko' | wc -l) modules in initrd"
 # A module named in a list but absent from this kernel is only worth a warning
-for stage in storage late; do
+for stage in storage late qemu; do
+    [ -f "$T/etc/modules.$stage" ] || continue
     while read -r m; do
         modprobe -d "$KROOT" -S "$KVER" --show-depends "$m" >/dev/null 2>&1 \
             || echo "   note: $m (modules.$stage) not found as a module; fine if it is built in"
