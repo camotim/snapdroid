@@ -2,6 +2,7 @@
 
 `scripts/build-kernel.sh` applies every `*.patch` here with `git apply --check` first and skips
 (with a warning) any that no longer apply, so a rebase of the Anatase branch cannot break CI.
+Config changes live in `../config-overrides/*.config` (appended to the kernel `.config`).
 
 | Patch | Why |
 |---|---|

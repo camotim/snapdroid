@@ -63,7 +63,7 @@ image, and `switch_root`s into Android's `init`.
 | `.github/workflows/build.yml` | Builds kernel (Fedora container, arm64 runner), images, initrd; publishes the release |
 | `config/build.env` | GSI URL, DTB name, sizes, versions |
 | `config/fstab.book4edge`, `config/cmdline.txt` | fstab baked into vendor/ramdisk; kernel cmdline |
-| `scripts/build-kernel.sh` | Anatase kernel as Fedora RPMs → `vmlinuz.efi`, DTB, modules |
+| `scripts/build-kernel.sh` | Anatase kernel with plain kbuild in a Fedora container (submodules, `config/anatase.config` + Android overrides, sanity checks) → `vmlinuz.efi`, DTB, modules |
 | `scripts/build-android.sh` | GSI → patched `system.img`, plus `vendor.img` and `ramdisk.img` |
 | `scripts/build-initrd.sh`, `initrd/init` | busybox initrd that mounts the images |
 | `scripts/collect-from-anatase.sh` | Run on your working Anatase install: cmdline, module list, firmware |
@@ -81,8 +81,12 @@ image, and `switch_root`s into Android's `init`.
    `modules/late.list` (which already carry the known-good Book4 Edge set) and add anything
    your machine loads that they lack. Only redistributable linux-firmware files are collected;
    Samsung-signed ones are skipped (see "Firmware and licensing").
-3. Check the report it prints (or `scripts/check-android-config.sh config/anatase.config`).
-   Add missing options as `kernel/config-overrides/CONFIG_*` files.
+3. **Commit `config/anatase.config`** (collect-from-anatase.sh writes it from `/proc/config.gz`): the
+   CI kernel build uses exactly the config that boots your laptop, then appends
+   `kernel/config-overrides/*.config` (Android needs C binder, legacy iptables, F2FS). Without it
+   the build falls back to merging the Fedora fragments and **refuses to continue** if UFS, the MSM
+   GPU, the remoteproc driver, exFAT or binder are missing. Check what is still missing with
+   `scripts/check-android-config.sh config/anatase.config`.
 4. Tag and push: `git tag v0.1.0 && git push --tags`. The workflow runs
    (the kernel job can take a few hours) and publishes:
    `install.ps1`, `android-book4edge-payload.zip`, `android-book4edge-system.zip.001…`.
