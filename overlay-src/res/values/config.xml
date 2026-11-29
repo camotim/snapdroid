@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Desktop windowing is switched on with framework-res config flags, not build.prop
+     properties (source.android.com, "Support multi-window" / desktop windowing).
+     Verify the exact names against the Android 17 source before relying on them. -->
+<resources>
+    <bool name="config_supportsMultiWindow">true</bool>
+    <bool name="config_freeformWindowManagement">true</bool>
+    <bool name="config_isDesktopModeSupported">true</bool>
+    <bool name="config_canInternalDisplayHostDesktops">true</bool>
+    <bool name="config_enterDesktopByDefaultOnFreeformDisplay">true</bool>
+</resources>

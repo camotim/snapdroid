@@ -1,0 +1,12 @@
+// Drop this directory into an AOSP tree (e.g. device/snapdroid/overlay) and build with
+// `m SnapdroidFrameworkOverlay`; copy the resulting APK to
+// vendor/overlay/SnapdroidFrameworkOverlay/SnapdroidFrameworkOverlay.apk in this repo's vendor/.
+// Untested: how Android 17 treats a static vendor overlay (signature / overlayable policy)
+// has not been checked.
+runtime_resource_overlay {
+    name: "SnapdroidFrameworkOverlay",
+    resource_dirs: ["res"],
+    manifest: "AndroidManifest.xml",
+    sdk_version: "current",
+    vendor: true,
+}

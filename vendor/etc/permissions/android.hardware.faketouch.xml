@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- This Galaxy Book4 Edge (Snapdragon X Plus) has no touchscreen: apps that require a
+     touch input get "faketouch" from the touchpad/mouse instead. -->
+<permissions>
+    <feature name="android.hardware.faketouch" />
+</permissions>
